@@ -1,0 +1,65 @@
+{
+  "mode": "paper",
+  "allow_live": false,
+  "paper_start_balance": 10000,
+
+  "strategy": "orb_trend",
+  "orb_trend": {
+    "symbols": ["XAUUSD", "US500"],
+    "rr": 2.0,
+    "be_at_r": 0,
+    "last_entry": "11:00",
+    "trend_ema": 50
+  },
+
+  "symbols": [
+    { "name": "XAUUSD", "broker_name": "XAUUSDm", "ccy": ["USD"], "max_spread_frac": 0.15 },
+    { "name": "EURUSD", "broker_name": "EURUSDm", "ccy": ["EUR", "USD"], "max_spread_frac": 0.15 },
+    { "name": "GBPUSD", "broker_name": "GBPUSDm", "ccy": ["GBP", "USD"], "max_spread_frac": 0.15 },
+    { "name": "NAS100", "broker_name": "USTECm", "ccy": ["USD"], "max_spread_frac": 0.15 },
+    { "name": "US30",   "broker_name": "US30m",   "ccy": ["USD"], "max_spread_frac": 0.15 },
+    { "name": "US500",  "broker_name": "US500m",  "ccy": ["USD"], "max_spread_frac": 0.15, "max_lot": 25 },
+    { "name": "USDJPY", "broker_name": "USDJPYm", "ccy": ["USD", "JPY"], "max_spread_frac": 0.15 },
+    { "name": "USDCAD", "broker_name": "USDCADm", "ccy": ["USD", "CAD"], "max_spread_frac": 0.15 }
+  ],
+
+  "timezone": "America/New_York",
+  "orb_session": ["09:30", "09:45"],
+  "trade_window": ["09:45", "12:00"],
+
+  "flipzone": {
+    "pivot": 4, "tol": 0.25, "max_h": 0.9, "min_h": 0.4, "min_touches": 2, "max_flips": 6,
+    "brk": 0.2, "leave": 0.4, "body_min": 0.5, "max_chop": 1, "max_dist": 4.0, "age_hours": 24
+  },
+
+  "entry": {
+    "rr": 2.0,
+    "be_at_r": 1.0,
+    "sl_buffer_atr": 0.1,
+    "need_break": true,
+    "max_trades_per_day": 1,
+    "max_risk_atr": 1.0,
+    "close_at_window_end": true
+  },
+
+  "filter": { "min_grade": "B", "a_plus_score": 3, "b_score": 1 },
+
+  "risk": {
+    "risk_pct": 1.0,
+    "max_open_trades": 2,
+    "max_losses_per_day": 2,
+    "max_daily_loss_pct": 3.0,
+    "news_block_minutes": 30,
+    "block_if_news_unknown": false,
+    "max_lot": 5.0
+  },
+
+  "brain": { "enabled": true, "model": "claude-haiku-5-5" },
+
+  "mt5": { "terminal_path": "", "login": 0, "server": "", "magic": 15015 },
+
+  "journal": { "url": "" },
+
+  "server": { "host": "127.0.0.1", "port": 8765 },
+  "loop_seconds": 3
+}
