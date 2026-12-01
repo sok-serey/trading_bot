@@ -11,6 +11,14 @@
     "last_entry": "11:00",
     "trend_ema": 50
   },
+  "orb_retest": {
+    "symbols": ["XAUUSD", "NAS100"],
+    "rr": 2.0,
+    "be_at_r": 0,
+    "pull": 0.1,
+    "last_entry": "11:00",
+    "trend_ema": 50
+  },
 
   "symbols": [
     { "name": "XAUUSD", "broker_name": "XAUUSDm", "ccy": ["USD"], "max_spread_frac": 0.15 },

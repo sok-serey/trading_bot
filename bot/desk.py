@@ -24,6 +24,7 @@ from .news import News
 from .paper import PaperBook
 from .session import Session
 
+STRATEGIES = ("flipzone", "orb_trend", "orb_retest")
 AGENTS = ["scanner", "filter", "flow", "risk", "sizer", "executor", "tpsl", "logger"]
 LOG_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs")
 
@@ -69,8 +70,10 @@ class Desk:
         self.tz = ZoneInfo(cfg.get("timezone", "America/New_York"))
         self.syms = {s["name"]: Sym(s, cfg) for s in cfg["symbols"]}
         self.e = cfg.get("entry", {})
-        self.strategy = cfg.get("strategy", "flipzone")      # "flipzone" or "orb_trend"
-        self.oc = cfg.get("orb_trend", {})
+        self.strategy = cfg.get("strategy", "flipzone")      # "flipzone", "orb_trend" or "orb_retest"
+        if self.strategy not in STRATEGIES:
+            raise ValueError(f"config.json: unknown strategy '{self.strategy}' - use one of {', '.join(STRATEGIES)}")
+        self.oc = cfg.get(self.strategy, {}) if self.strategy != "flipzone" else {}
         self.f = cfg.get("filter", {})
         self.r = cfg.get("risk", {})
         self.paper = PaperBook(cfg.get("paper_start_balance", 10000.0)) if self.mode == "paper" else None
@@ -115,10 +118,10 @@ class Desk:
                 pass
 
     def rr(self):
-        return self.oc.get("rr", 2.0) if self.strategy == "orb_trend" else self.e.get("rr", 2.0)
+        return self.oc.get("rr", 2.0) if self.strategy != "flipzone" else self.e.get("rr", 2.0)
 
     def be_r(self):
-        return self.oc.get("be_at_r", 0.0) if self.strategy == "orb_trend" else self.e.get("be_at_r", 1.0)
+        return self.oc.get("be_at_r", 0.0) if self.strategy != "flipzone" else self.e.get("be_at_r", 1.0)
 
     def _vpu(self, info):
         """Money per 1.0 price move for 1 lot."""
@@ -289,6 +292,8 @@ class Desk:
     def _pipeline(self, s, bar, zone):
         if self.strategy == "orb_trend":
             return self._orb_pipeline(s, bar)
+        if self.strategy == "orb_retest":
+            return self._retest_pipeline(s, bar)
         ag = {a: _ag("wait", "-") for a in AGENTS}
         ses, eng = s.session, s.engine
         a = eng.atr or 0
@@ -469,6 +474,19 @@ class Desk:
             if sig.get("market"):                      # ORB strategy: enter now at the live price
                 tk = self.b.tick(s.name) or {}
                 ent = tk.get("ask" if d == 1 else "bid") or ent
+                live_risk = (ent - sig["sl"]) * d
+                if live_risk <= 0:                     # price already ran through the stop
+                    ag["executor"] = _ag("block", "live price is beyond the stop · no trade")
+                    self._skip(s, sig, ag, "price beyond stop at entry")
+                    return
+                # keep the target at rr x the REAL risk (the bar close and the live price differ)
+                sig["tp"] = round(ent + d * sig["rr"] * live_risk, info["digits"])
+                if live_risk > sig["risk"]:            # wider stop than planned -> smaller lots, same 1% risk
+                    lots = round(math.floor(lots * sig["risk"] / live_risk / step + 1e-9) * step, 2)
+                    if lots < info["vol_min"]:
+                        self._skip(s, sig, ag, "lot below minimum")
+                        return
+                    sig["lots"] = lots
             res = self.b.place(s.name, d, lots, ent, sig["sl"], sig["tp"], "flipbot")
         if not res.get("ok"):
             ag["executor"] = _ag("block", f"order rejected: {res.get('error')}")
@@ -558,8 +576,14 @@ class Desk:
                 s.checks = []
             s.agents, s.signal = ag, None
             return
-        # ---- FILTER: trade only with the H1 trend ----
-        n = int(oc.get("trend_ema", 50))
+        items = self._trend_filter(s, bar, sig, ag, bt, last)
+        if items is not None:
+            self._gate(s, bar, sig, ag, has_ord, items)
+
+    def _trend_filter(self, s, bar, sig, ag, bt, last):
+        """FILTER shared by the ORB strategies: trade only with the H1 EMA trend.
+        Returns the score items when the trade may go on, None when it was skipped."""
+        n = int(self.oc.get("trend_ema", 50))
         h1 = self.b.rates(s.name, "H1", max(120, n * 2))
         e50 = ema([x["c"] for x in h1], n) if len(h1) >= n else None
         d = sig["side"]
@@ -573,9 +597,86 @@ class Desk:
         if not ok:
             ag["filter"] = _ag("block", "break is against the H1 trend · no trade today" if e50 is not None else "no H1 data")
             self._skip(s, sig, ag, "against H1 trend")
-            return
+            return None
         ag["filter"] = _ag("ok", f"with H1 trend (EMA{n} {self._fmt(s.name, e50)})")
-        self._gate(s, bar, sig, ag, has_ord, items)
+        return items
+
+    # ------------------------------------------------------------------ strategy 3: ORB retest + H1 trend
+    def _retest_pipeline(self, s, bar):
+        """Same trigger as orb_trend (first 5m close outside the 09:30-09:45 range, with the H1 EMA trend),
+        but instead of chasing the breakout candle it puts a LIMIT order back at the range edge
+        (`pull` x range inside it). Stop = other side of the range, TP = rr x risk.
+        The order is cancelled if it is not filled by `last_entry`; flat at the end of the window."""
+        ag = {a: _ag("wait", "-") for a in AGENTS}
+        ses, oc = s.session, self.oc
+        has_pos = (s.name in self.paper.positions) if self.paper is not None else bool(self.b.positions(s.name))
+        has_ord = (s.name in self.paper.orders) if self.paper is not None else bool(self.b.orders(s.name))
+        ag["logger"] = _ag("ok", f"{len(self.log)} lines · trades.csv")
+        ag["tpsl"] = _ag("active" if has_pos else "wait",
+                         f"TP {self.rr()}R · stop = other side of ORB" if has_pos else "no open trade")
+        ds = self.day_start_ts() if not self.sim else self.ny(bar["t"]).replace(hour=0, minute=0).timestamp()
+        s.flow = flow(self.b.rates(s.name, "M1", 400), ds)
+        fd = s.flow
+        ag["flow"] = _ag("ok", f"delta {fd['delta_pct']:+.0f}% · CVD {'+' if fd['cvd'] >= 0 else '-'}{abs(fd['cvd']):,.0f}")
+        syms = oc.get("symbols") or list(self.syms)
+        last = oc.get("last_entry", "11:00")
+        lh, lm = map(int, last.split(":"))
+        bt = ses.local(bar["t"])
+        late = (bt.hour, bt.minute) >= (lh, lm)
+        if has_ord and not has_pos and late:
+            self._cancel(s, f"not filled by {last}")
+            has_ord = False
+        sig = None
+        if s.name not in syms:
+            ag["scanner"] = _ag("wait", f"watch only · strategy trades {', '.join(syms)}")
+            s.grade = "-"
+        elif ses.in_orb:
+            ag["scanner"] = _ag("active", f"building ORB {self._fmt(s.name, ses.orb_lo)} - {self._fmt(s.name, ses.orb_hi)}")
+        elif not ses.in_trade:
+            ag["scanner"] = _ag("wait", "outside NY window")
+        elif has_pos:
+            ag["scanner"] = _ag("ok", "in a trade")
+        elif has_ord:
+            o = self.paper.orders[s.name] if self.paper is not None else self.b.orders(s.name)[0]
+            ag["scanner"] = _ag("ok", f"waiting for the retest of the range edge (until {last})")
+            ag["executor"] = _ag("active", f"limit working @ {self._fmt(s.name, o['entry'])}")
+            s.agents = ag
+            return
+        elif s.trades_today >= self.e.get("max_trades_per_day", 1):
+            ag["scanner"] = _ag("block", "max trades today reached")
+        elif ses.break_dir == 0:
+            ag["scanner"] = _ag("wait", f"waiting for a close outside {self._fmt(s.name, ses.orb_lo)} - {self._fmt(s.name, ses.orb_hi)}")
+        elif ses.break_i != s.engine.abs_i():
+            ag["scanner"] = _ag("wait", f"ORB broke {'UP' if ses.break_dir == 1 else 'DOWN'} earlier · one shot per day")
+        elif late:
+            ag["scanner"] = _ag("block", f"break came after {last} · no trade today")
+        else:
+            d = ses.break_dir
+            dg = self.b.info(s.name)["digits"]
+            rng = ses.orb_hi - ses.orb_lo
+            edge = ses.orb_hi if d == 1 else ses.orb_lo
+            ent = round(edge - d * oc.get("pull", 0.1) * rng, dg)
+            sl = round(ses.orb_lo if d == 1 else ses.orb_hi, dg)
+            risk = (ent - sl) * d
+            if risk <= 0:
+                ag["scanner"] = _ag("block", "opening range has no size")
+            else:
+                sig = {"sym": s.name, "side": d, "entry": ent, "sl": sl, "risk": risk, "market": False,
+                       "tp": round(ent + d * self.rr() * risk, dg), "rr": self.rr(),
+                       "risk_r": risk / (s.engine.atr or risk), "zone": {"touches": 0, "retests": 0},
+                       "zid": f"retest-{ses.day}"}
+                ag["scanner"] = _ag("ok", f"ORB break {'UP' if d == 1 else 'DOWN'} · LIMIT {'BUY' if d == 1 else 'SELL'} "
+                                          f"@ {self._fmt(s.name, ent)} on the retest")
+        if sig is None:
+            for k in ("filter", "risk", "sizer", "executor"):
+                ag[k] = _ag("wait", "-")
+            if not has_pos and not (ses.in_trade and ses.break_dir):
+                s.checks = []
+            s.agents, s.signal = ag, None
+            return
+        items = self._trend_filter(s, bar, sig, ag, bt, last)
+        if items is not None:
+            self._gate(s, bar, sig, ag, has_ord, items)
 
     def _skip(self, s, sig, ag, why):
         # one row per zone: update it instead of adding a new line every bar

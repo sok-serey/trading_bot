@@ -28,10 +28,11 @@ Your own version of the "Grok bot" from the video, for **XAUUSD and forex**, usi
 
 1. Install **Python 3.11 or newer** from python.org. Tick **"Add Python to PATH"** during install.
 2. Unzip this folder, e.g. to `C:\flipbot`.
-3. Open **Command Prompt** in that folder and run:
-   ```
-   pip install -r requirements.txt
-   ```
+3. Double-click **`setup.bat`**. It makes a private Python environment in `.venv` and installs what the bot needs.
+   The `.bat` files use `.venv` automatically, so an old Python (3.7, 3.8) on the same PC does not get in the way.
+   *(Manual way: `py -3.12 -m venv .venv` then `.venv\Scripts\python -m pip install -r requirements.txt`.)*
+
+> Python **3.9 or newer** is required. On an older Python the bot stops with a clear message instead of a crash.
 
 ## Step 2 — Test it with the simulation (no MT5, no money)
 
@@ -78,9 +79,25 @@ Close and reopen Command Prompt, then start the bot. Without a key, the bot writ
 | Value | What it does | Backtest (Exness, Jul 2025 – Nov 2026) |
 |---|---|---|
 | `"orb_trend"` (current) | First 5m close outside the 09:30–09:45 range → market entry that way, **only with the H1 EMA50 trend**. Stop = other side of the range, TP 2R, no breakeven, flat at 12:00, no new entry after 11:00. Trades only `orb_trend.symbols` (XAUUSD, US500); the rest are watch-only. | +18R train / +16R test, ~+0.06–0.12R per trade, max drawdown ~15R |
+| `"orb_retest"` (new) | Same trend-aligned ORB break, but **no chasing**: a LIMIT order back at the range edge (`pull` = 10% of the range inside it). Stop = other side of the range, TP 2R, order cancelled if not filled by 11:00, flat at 12:00. Trades `orb_retest.symbols` (XAUUSD, NAS100). | Train (Jul 2025 – Jun 2026): **+35.2R**, 241 trades, PF 1.33. Test (Jul – Nov 2026): **−3.4R**, 85 trades, PF 0.91. Last 3 months on 1-min data: −6.1R. **Did not hold up — keep it off** unless paper results prove otherwise. |
 | `"flipzone"` | The original ORB + flip-zone retest strategy. | Lost in every variant tested (about −0.17R per trade) |
 
 The edge is small and not proven. Paper / demo first. Re-check with `backtest.bat` or `python research.py`.
+
+**Compare strategies on the same history:**
+```
+.venv\Scripts\python backtest.py --strategy orb_trend
+.venv\Scripts\python backtest.py --strategy orb_retest
+```
+Each run writes its own `logs/backtest/report_<strategy>.html` and `trades_<strategy>.csv`, so they do not overwrite each other.
+`research.py` Part 3 re-tests the `orb_retest` settings with the same train / test split.
+
+**Last check (1 Dec 2026, Exness demo, 20 Aug – 1 Dec 2026, 1-minute data):**
+
+| Strategy | Trades | Win rate | Total R | PF | Max DD |
+|---|---|---|---|---|---|
+| `orb_trend` | 78 | 55% | +11.9R | 1.50 | 5.2% |
+| `orb_retest` | 46 | 46% | −6.1R | 0.71 | 8.0% |
 
 ## Settings you will most likely change (`config.json`)
 
@@ -88,7 +105,8 @@ The edge is small and not proven. Paper / demo first. Re-check with `backtest.ba
 |---|---|---|
 | `mode` | `paper` | `paper` = pretend, `demo` = real orders on demo, `live` = real money |
 | `symbols` | XAUUSD, EURUSD, GBPUSD | Add or remove pairs. `ccy` = which news currencies to watch |
-| `entry.rr` | 2.0 | Take profit in R |
+| `orb_retest.pull` | 0.1 | How far inside the range the limit order sits (0 = exactly at the edge) |
+| `entry.rr` | 2.0 | Take profit in R (flipzone strategy; the ORB strategies use their own `rr`) |
 | `entry.be_at_r` | 1.0 | Move stop to breakeven at 1R (0 = off) |
 | `entry.max_trades_per_day` | 1 | Per symbol |
 | `filter.min_grade` | B | `A+`, `B` or `C` (C = take everything) |
@@ -104,11 +122,12 @@ The Risk Gate will skip many EURUSD/GBPUSD setups because of this — that is on
 ## Files
 
 ```
+setup.bat           one-time install into .venv
 run.py              start here
 config.json         all settings
 bot/flipzone.py     flip zone engine (Python copy of Flipzone v2 Clean)
 bot/session.py      NY session + ORB
-bot/desk.py         the agent pipeline
+bot/desk.py         the agent pipeline (flipzone, orb_trend, orb_retest)
 bot/broker_mt5.py   MT5 connection + orders (magic number 15015)
 bot/broker_sim.py   simulated market for testing
 bot/paper.py        paper trading

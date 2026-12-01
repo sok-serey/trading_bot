@@ -6,6 +6,7 @@ Strategy research on ~16 months of real MT5 5-minute history, with an honest tra
 
 Part 1: the live flip-zone desk with different exit / filter settings (same code as the bot).
 Part 2: a simple "in and out quick" ORB breakout family.
+Part 3: the ORB retest family (strategy "orb_retest").
 
   python research.py                 (MT5 must be open; history is cached in logs/backtest/cache.pkl)
 Results: logs/backtest/research.json and printed tables.
@@ -19,6 +20,9 @@ import time
 from collections import defaultdict
 from datetime import datetime, timezone
 from multiprocessing import Pool
+if sys.version_info < (3, 9):
+    sys.exit(f"Python 3.9 or newer is needed - this is Python {sys.version.split()[0]}. "
+             "Install Python 3.12 from python.org (README Step 1), or run setup.bat.")
 from zoneinfo import ZoneInfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -211,6 +215,77 @@ def orb_trades(data, specs, sl_mode, rr, trend, last_entry="11:00", exit_at="12:
     return out
 
 
+def retest_trades(data, specs, sl_mode, rr, pull=0.1, trend=True, last_entry="11:00", exit_at="12:00"):
+    """orb_retest: same trigger as the ORB family (first 5m close outside 09:30-09:45, with the H1 EMA50),
+    then a LIMIT order back at the range edge (pull x range inside). SL = other side ('far') or middle ('mid').
+    The order expires at last_entry; flat at exit_at. If the fill candle also reaches the SL, the SL counts."""
+    from bot.indicators import ema
+    le = tuple(map(int, last_entry.split(":")))
+    ex = tuple(map(int, exit_at.split(":")))
+    out = []
+    for sym, d in data.items():
+        m5, h1 = d["M5"], d["H1"]
+        pt = specs[sym]["point"]
+        h1c, hi = [], 0
+        days = defaultdict(list)
+        for b in m5:
+            days[datetime.fromtimestamp(b["t"], NY).date()].append(b)
+        for day, bars in days.items():
+            if bars[0]["t"] < specs[sym]["first"]:
+                continue
+            orb = [b for b in bars if (lambda x: (x.hour, x.minute))(datetime.fromtimestamp(b["t"], NY)) in ((9, 30), (9, 35), (9, 40))]
+            if len(orb) < 3:
+                continue
+            oh, ol = max(b["h"] for b in orb), min(b["l"] for b in orb)
+            if oh <= ol:
+                continue
+            after = [b for b in bars if b["t"] > orb[-1]["t"]]
+            order = pos = None
+            for i, b in enumerate(after):
+                lt = datetime.fromtimestamp(b["t"], NY)
+                hm = (lt.hour, lt.minute)
+                if order is None and pos is None:
+                    if hm >= le:
+                        break
+                    side = 1 if b["c"] > oh else -1 if b["c"] < ol else 0
+                    if not side:
+                        continue
+                    if trend:
+                        while hi < len(h1) and h1[hi]["t"] + 3600 <= b["t"] + 300:
+                            h1c.append(h1[hi]["c"])
+                            hi += 1
+                        e50 = ema(h1c[-120:], 50) if len(h1c) >= 50 else None
+                        if e50 is None or (b["c"] > e50) != (side == 1):
+                            break                      # first break is against the trend -> no trade today
+                    entry = (oh if side == 1 else ol) - side * pull * (oh - ol)
+                    sl = (ol if side == 1 else oh) if sl_mode == "far" else (oh + ol) / 2
+                    risk = (entry - sl) * side
+                    order = {"side": side, "entry": entry, "sl": sl, "risk": risk, "tp": entry + side * rr * risk}
+                    continue
+                if order is not None:
+                    s = order["side"]
+                    if hm >= le:
+                        break                          # not filled in time -> cancelled
+                    if (b["l"] <= order["entry"]) if s == 1 else (b["h"] >= order["entry"]):
+                        pos, order = dict(order, sp=b["sp"] * pt), None
+                        if (b["l"] <= pos["sl"]) if s == 1 else (b["h"] >= pos["sl"]):
+                            out.append((b["t"], sym, -1.0 - pos["sp"] / pos["risk"]))
+                            break
+                    continue
+                s = pos["side"]
+                res = None
+                if (b["l"] <= pos["sl"]) if s == 1 else (b["h"] >= pos["sl"]):
+                    res = -1.0
+                elif (b["h"] >= pos["tp"]) if s == 1 else (b["l"] <= pos["tp"]):
+                    res = rr
+                elif hm >= ex or i == len(after) - 1:
+                    res = (b["c"] - pos["entry"]) * s / pos["risk"]
+                if res is not None:
+                    out.append((b["t"], sym, res - pos["sp"] / pos["risk"]))
+                    break
+    return out
+
+
 def main():
     with open(os.path.join(HERE, "config.json"), encoding="utf-8") as fh:
         cfg = json.load(fh)
@@ -226,6 +301,17 @@ def main():
                 res["orb"][k] = split_stats(orb_trades(data, specs, sl_mode, rr, trend))
                 tr = res["orb"][k]["train"]
                 print(f"  {k:34s} TRAIN n={tr['n']:4d} R={tr['R']:+7.1f} avg={tr['avg']:+.3f} PF={tr['pf']:.2f}")
+
+    print("\nPart 3: ORB retest family (limit back at the range edge, +H1 trend) ...")
+    res["retest"] = {}
+    for sl_mode in ("far", "mid"):
+        for rr in (1.5, 2.0, 3.0):
+            for pull in (0.0, 0.1):
+                k = f"retest sl={sl_mode} tp={rr}R pull={pull}"
+                st = res["retest"][k] = split_stats(retest_trades(data, specs, sl_mode, rr, pull))
+                tr = st["train"]
+                print(f"  {k:34s} TRAIN n={tr['n']:4d} R={tr['R']:+7.1f} avg={tr['avg']:+.3f} PF={tr['pf']:.2f}   "
+                      + " ".join(f"{sy}:{v['train']['R']:+.0f}" for sy, v in st["sym"].items()))
 
     print("\nPart 1: flip-zone desk variants (a few minutes) ...")
     t0 = time.time()

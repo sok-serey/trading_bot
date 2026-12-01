@@ -18,6 +18,9 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+if sys.version_info < (3, 9):
+    sys.exit(f"Python 3.9 or newer is needed - this is Python {sys.version.split()[0]}. "
+             "Install Python 3.12 from python.org (README Step 1), or run setup.bat.")
 
 from bot.desk import Desk  # noqa: E402
 

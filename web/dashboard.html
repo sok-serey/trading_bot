@@ -291,7 +291,7 @@ function renderHeader(){
   $("trading").className = "pill " + (S.trading_off ? "off" : "on");
   $("trading").innerHTML = `<span class="dot"></span>${S.trading_off ? "Trading off" : "Trading on"}`;
   $("preview").style.display = demo ? "" : "none";
-  $("strat").textContent = S.strategy === "orb_trend" ? "Strategy: ORB breakout + H1 trend" : "Strategy: 15m ORB break · Flipzone v2 Clean";
+  $("strat").textContent = S.strategy === "orb_trend" ? "Strategy: ORB breakout + H1 trend" : S.strategy === "orb_retest" ? "Strategy: ORB retest (limit at range edge) + H1 trend" : "Strategy: 15m ORB break · Flipzone v2 Clean";
   const bn = $("banner"), msg = [];
   if (S.trading_off) msg.push(`<b>⚠ Trading switched off</b><span>${esc(S.trading_off)}</span>`);
   if (S.sim) msg.push(`<b>⚠ SIMULATION</b><span>random fake prices, not MT5 — for real data close this and run <b>start_mt5.bat</b></span>`);
@@ -392,12 +392,12 @@ function drawChart(s){
   const [c,W,H] = canvas("cv"), padR = 78, padT = 16, padB = 26, padL = 8;
   const k = s.candles||[];
   $("chT").textContent = `${s.sym} · M5`;
-  $("chS").innerHTML = S.strategy === "orb_trend" ? (s.orb && s.orb.hi!=null ? `opening range ${fx(s.orb.lo,s.digits)} – ${fx(s.orb.hi,s.digits)}${s.orb.break?` · broke <span class="${s.orb.break===1?"up":"dn"}">${s.orb.break===1?"UP":"DOWN"}</span>`:""}` : "opening range builds 09:30–09:45 NY") : s.zone ? `<span style="color:${s.zone.role===1?C.green:C.red}">${s.zone.role===1?"Support":"Resistance"} zone</span> ${fx(s.zone.bot,s.digits)} – ${fx(s.zone.top,s.digits)} · ${s.zone.touches} touches` : "no flip zone yet";
+  $("chS").innerHTML = String(S.strategy).startsWith("orb_") ? (s.orb && s.orb.hi!=null ? `opening range ${fx(s.orb.lo,s.digits)} – ${fx(s.orb.hi,s.digits)}${s.orb.break?` · broke <span class="${s.orb.break===1?"up":"dn"}">${s.orb.break===1?"UP":"DOWN"}</span>`:""}` : "opening range builds 09:30–09:45 NY") : s.zone ? `<span style="color:${s.zone.role===1?C.green:C.red}">${s.zone.role===1?"Support":"Resistance"} zone</span> ${fx(s.zone.bot,s.digits)} – ${fx(s.zone.top,s.digits)} · ${s.zone.touches} touches` : "no flip zone yet";
   if (!k.length){ geo = null; txt(c,"Waiting for price data…",W/2,H/2,C.axis,13,500,"center"); $("ohlc").textContent=""; renderTrade(s); return; }
   const last = k[k.length-1];
   let lo = Math.min(...k.map(x=>x[3])), hi = Math.max(...k.map(x=>x[2]));
   const o = s.pos || s.order, ex = [];
-  if (s.zone && S.strategy !== "orb_trend") ex.push(s.zone.top,s.zone.bot); if (o) ex.push(o.entry,o.sl,o.tp);
+  if (s.zone && !String(S.strategy).startsWith("orb_")) ex.push(s.zone.top,s.zone.bot); if (o) ex.push(o.entry,o.sl,o.tp);
   if (s.orb && s.orb.hi!=null) ex.push(s.orb.hi, s.orb.lo);
   for (const v of ex) if (v!=null && Math.abs(v-last[4]) < (hi-lo)*1.5){ lo=Math.min(lo,v); hi=Math.max(hi,v); }
   const pd=(hi-lo)*.07||1; lo-=pd; hi+=pd;
@@ -410,7 +410,7 @@ function drawChart(s){
   const every = Math.max(6, Math.round(n/8/6)*6);
   for (let i=0;i<n;i+=every){ const x = Math.round(X(i))+.5; if (x < padL+22 || x > W-padR-22) continue; c.beginPath(); c.moveTo(x,padT); c.lineTo(x,H-padB); c.stroke(); txt(c,nyTime(k[i][0]),x,H-8,C.axis,10.5,400,"center"); }
   // zone (only used by the flip-zone strategy)
-  if (s.zone && S.strategy !== "orb_trend"){ const zc = s.zone.role===1?"46,204,143":"242,100,122", zx = s.zone_x!=null ? Math.max(padL, X(Math.max(0,s.zone_x))-cw/2) : padL, y1=Y(s.zone.top), y2=Y(s.zone.bot);
+  if (s.zone && !String(S.strategy).startsWith("orb_")){ const zc = s.zone.role===1?"46,204,143":"242,100,122", zx = s.zone_x!=null ? Math.max(padL, X(Math.max(0,s.zone_x))-cw/2) : padL, y1=Y(s.zone.top), y2=Y(s.zone.bot);
     const g = c.createLinearGradient(zx,0,W-padR,0); g.addColorStop(0,`rgba(${zc},.22)`); g.addColorStop(1,`rgba(${zc},.08)`);
     c.fillStyle=g; c.fillRect(zx,y1,W-padR-zx,y2-y1);
     c.strokeStyle=`rgba(${zc},.85)`; c.beginPath(); c.moveTo(zx,Math.round(y1)+.5); c.lineTo(W-padR,Math.round(y1)+.5); c.moveTo(zx,Math.round(y2)+.5); c.lineTo(W-padR,Math.round(y2)+.5); c.stroke();
